@@ -21,7 +21,7 @@
 - Prefer small, focused modules and keep UI state handling in `components/` rather than `app/`.
 
 ## Testing Guidelines
-No automated tests are configured in this repo. If you add tests, keep them alongside the service they cover (for example `backend/tests/`, `simulation/tests/`, `frontend/__tests__/`) and update this guide with the command to run them.
+Backend and simulation tests run with pytest from each service directory: `cd backend && pytest`, `cd simulation && pytest`. The frontend has no tests. Keep new tests alongside the service they cover (`backend/tests/`, `simulation/tests/`, `frontend/__tests__/`).
 
 ## Commit & Pull Request Guidelines
 Recent commits use short prefixes like `feat:`, `docs:`, and `Fix:` with one-line summaries. Follow this pattern and keep subjects imperative and concise.
