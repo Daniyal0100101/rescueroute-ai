@@ -192,18 +192,22 @@ async def _poll_simulation_forever() -> None:
     while True:
         payload = await _fetch_simulator_state()
         if payload is not None:
-            step += 1
-            converted = _convert_simulation_state(payload, step)
-            metrics = payload.get("metrics") or {}
-            async with state_lock:
-                global current_state
-                current_state = converted
-                latest_simulator_metrics["avg_completion_time"] = float(
-                    metrics.get("avg_completion_time", 0.0)
-                )
-                latest_simulator_metrics["total_distance_traveled"] = float(
-                    metrics.get("total_distance_traveled", 0.0)
-                )
+            try:
+                converted = _convert_simulation_state(payload, step + 1)
+                metrics = payload.get("metrics") or {}
+                async with state_lock:
+                    global current_state
+                    current_state = converted
+                    latest_simulator_metrics["avg_completion_time"] = float(
+                        metrics.get("avg_completion_time", 0.0)
+                    )
+                    latest_simulator_metrics["total_distance_traveled"] = float(
+                        metrics.get("total_distance_traveled", 0.0)
+                    )
+                step += 1
+            except Exception:
+                # One bad payload must not end the poller and freeze every dashboard.
+                logger.exception("Ignoring malformed simulator payload")
         await asyncio.sleep(SIM_POLL_INTERVAL_SECONDS)
 
 

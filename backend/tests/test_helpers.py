@@ -1,4 +1,5 @@
 """Unit tests for pure helper functions in backend/main.py."""
+import asyncio
 import os
 import sys
 
@@ -7,6 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
 from unittest.mock import patch
 
+import main
 from main import (
     _status_to_ui,
     _priority_to_ui,
@@ -182,6 +184,32 @@ def test_convert_step_incremented():
     payload = {"robots": [], "missions": [], "obstacles": [], "charging_stations": []}
     state = _convert_simulation_state(payload, step=42)
     assert state.step == 42
+
+
+# ---------------------------------------------------------------------------
+# _poll_simulation_forever
+# ---------------------------------------------------------------------------
+
+
+def test_poller_survives_malformed_payload(monkeypatch):
+    good = {"robots": [{"id": 7, "x": 1, "y": 2, "battery": 50.0, "status": "idle"}]}
+    payloads = iter([[], {"robots": [{"id": 1, "x": None}]}, good])
+
+    async def fake_fetch():
+        return next(payloads)
+
+    async def fake_sleep(_seconds):
+        if main.current_state.robots:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main, "current_state", _make_state([]))
+    monkeypatch.setattr(main, "_fetch_simulator_state", fake_fetch)
+    monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._poll_simulation_forever())
+
+    assert main.current_state.robots[0].id == "7"
 
 
 # ---------------------------------------------------------------------------
