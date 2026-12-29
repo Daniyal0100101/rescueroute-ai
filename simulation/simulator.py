@@ -26,7 +26,6 @@ GRID_SIZE = 50
 TICK_INTERVAL_SECONDS = 1.0
 BATTERY_DRAIN_PER_MOVE = 2.0
 BATTERY_CHARGE_PER_TICK = 10.0
-LOW_BATTERY_THRESHOLD = 20.0
 MIN_BATTERY_FOR_MISSION = 50.0
 PRIORITY_SCORES = {"high": 3, "medium": 2, "low": 1}
 
@@ -278,18 +277,19 @@ class SimulationEngine:
             if not idle_robots:
                 return
 
-            nearest_robot = min(
-                idle_robots,
-                key=lambda r: abs(r.x - mission.target_x) + abs(r.y - mission.target_y),
+            idle_robots.sort(
+                key=lambda r: abs(r.x - mission.target_x) + abs(r.y - mission.target_y)
             )
-            path = astar(
-                start=(nearest_robot.x, nearest_robot.y),
-                goal=(mission.target_x, mission.target_y),
-                blocked=self.blocked,
-            )
-            if not path:
-                logger.warning(
-                    "Mission %s currently unreachable at (%s,%s)",
+            nearest_robot = None
+            path: list[tuple[int, int]] = []
+            for robot in idle_robots:
+                path = self._plan_mission_path(robot, mission)
+                if path:
+                    nearest_robot = robot
+                    break
+            if nearest_robot is None:
+                logger.debug(
+                    "Mission %s at (%s,%s) has no idle robot in range",
                     mission.id,
                     mission.target_x,
                     mission.target_y,
@@ -311,6 +311,31 @@ class SimulationEngine:
                 mission.priority,
                 nearest_robot.id,
             )
+
+    def _plan_mission_path(self, robot: Robot, mission: Mission) -> list[tuple[int, int]]:
+        """Path to the mission, or [] if the robot can't get there and on to a charger."""
+        target = (mission.target_x, mission.target_y)
+        max_moves = robot.battery / BATTERY_DRAIN_PER_MOVE
+
+        # Manhattan distance is a lower bound: rule out hopeless trips without A*.
+        min_moves = abs(robot.x - target[0]) + abs(robot.y - target[1])
+        station = self._nearest_station(*target) if self.charging_stations else target
+        min_moves += abs(station[0] - target[0]) + abs(station[1] - target[1])
+        if min_moves >= max_moves:
+            return []
+
+        path = astar((robot.x, robot.y), target, self.blocked)
+        return_path = astar(target, station, self.blocked)
+        if not path or not return_path:
+            return []
+        moves = (len(path) - 1) + (len(return_path) - 1)
+        return path if moves < max_moves else []
+
+    def _nearest_station(self, x: int, y: int) -> tuple[int, int]:
+        return min(
+            ((s.x, s.y) for s in self.charging_stations),
+            key=lambda p: abs(p[0] - x) + abs(p[1] - y),
+        )
 
     def _move_robots_one_step(self) -> None:
         for robot in self.robots:
@@ -370,15 +395,15 @@ class SimulationEngine:
                     robot.charge_destination = None
                 continue
 
-            if robot.battery < LOW_BATTERY_THRESHOLD and not at_station:
+            # Any idle robot tops up, so a partly drained one is not left waiting
+            # for a mission it no longer has the battery to take.
+            if robot.battery < 100 and stations and not at_station:
                 if robot.status != "idle":
                     continue
                 if robot.mission_id is not None:
                     continue
 
-                nearest_station = min(
-                    stations, key=lambda p: abs(p[0] - robot.x) + abs(p[1] - robot.y)
-                )
+                nearest_station = self._nearest_station(robot.x, robot.y)
                 path = astar((robot.x, robot.y), nearest_station, self.blocked)
                 if path:
                     robot.path = path[1:]

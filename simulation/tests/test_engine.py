@@ -1,4 +1,5 @@
 """Unit tests for SimulationEngine — robot state machine, battery, and mission lifecycle."""
+import random
 import sys
 import os
 
@@ -90,6 +91,55 @@ def test_already_active_mission_not_reassigned(engine):
 
     # Mission was already active; robot 1 should not steal it
     assert mission.assigned_robot == 99
+
+
+def test_robot_without_range_for_trip_and_charger_not_assigned(engine):
+    engine.charging_stations = [ChargingStation(0, 0)]
+    robot = Robot(1, 0, 0)
+    mission = Mission(1, "high", 30, 0)  # 30 cells out + 30 back > 50 moves per charge
+    engine.robots = [robot]
+    engine.missions = [mission]
+
+    engine._assign_pending_missions()
+
+    assert mission.status == "pending"
+    assert robot.status == "idle"
+
+
+def test_next_nearest_robot_used_when_nearest_lacks_range(engine):
+    near = Robot(1, 10, 0)
+    near.battery = 60.0  # 30 moves
+    far = Robot(2, 0, 0)
+    mission = Mission(1, "high", 45, 0)
+    engine.robots = [near, far]
+    engine.missions = [mission]
+
+    engine._assign_pending_missions()
+
+    assert mission.assigned_robot == far.id
+
+
+def test_idle_robot_below_mission_threshold_goes_to_charge(engine):
+    """40% is too low for a mission; the robot must recharge, not idle forever."""
+    engine.charging_stations = [ChargingStation(5, 5)]
+    robot = Robot(1, 0, 5)
+    robot.battery = 40.0
+    engine.robots = [robot]
+    engine.missions = [Mission(1, "high", 6, 5)]
+
+    for _ in range(30):
+        engine.tick()
+
+    assert engine.missions[0].status == "completed"
+
+
+def test_no_robot_is_stranded_in_seeded_simulations():
+    for seed in range(5):
+        random.seed(seed)
+        sim = SimulationEngine()
+        for _ in range(400):
+            sim.tick()
+        assert all(robot.status != "dead" for robot in sim.robots)
 
 
 # ---------------------------------------------------------------------------
