@@ -287,18 +287,20 @@ async def update_simulation_state(state: SimulationState):
 
 @app.post("/api/v1/ai/decide")
 def get_ai_decision():
-    if not current_state.robots:
+    # The poller replaces current_state while Gemini is answering.
+    state = current_state
+    if not state.robots:
         raise HTTPException(
             status_code=400, detail="No simulation state available: no robots in state"
         )
 
-    decision = make_decision(current_state)
+    decision = make_decision(state)
 
     if not decision:
         raise HTTPException(status_code=500, detail="AI Decision failed")
 
     try:
-        log_entry = {"step": current_state.step, "decision": decision.model_dump()}
+        log_entry = {"step": state.step, "decision": decision.model_dump()}
         with open("logs/ai_decisions.jsonl", "a", encoding="utf-8") as handle:
             handle.write(json.dumps(log_entry) + "\n")
     except (IOError, OSError) as exc:

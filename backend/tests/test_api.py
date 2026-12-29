@@ -3,6 +3,7 @@
 Uses httpx.AsyncClient with ASGITransport so no network calls are made.
 The background poller is not started (lifespan is bypassed).
 """
+import json
 import os
 import sys
 
@@ -13,6 +14,7 @@ import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 
 import main
+from ai_decision import Decision
 from main import app
 from models import MapGrid, SimulationState, RobotState
 
@@ -122,6 +124,26 @@ async def test_ai_decide_returns_400_when_no_robots(client):
     r = await client.post("/api/v1/ai/decide")
     assert r.status_code == 400
     assert "no robots" in r.json()["detail"].lower()
+
+
+@pytest.mark.anyio
+async def test_ai_decide_logs_the_step_it_was_based_on(client, monkeypatch, tmp_path):
+    main.current_state = _state_with_robots()  # step 5
+    decision = Decision(priority_mission_id=None, reassignments=[], reasoning="hold")
+
+    def slow_decision(_state):
+        main.current_state = _blank_state()  # the poller ran meanwhile
+        return decision
+
+    monkeypatch.setattr(main, "make_decision", slow_decision)
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("logs")
+
+    r = await client.post("/api/v1/ai/decide")
+
+    assert r.status_code == 200
+    entry = json.loads((tmp_path / "logs" / "ai_decisions.jsonl").read_text())
+    assert entry["step"] == 5
 
 
 @pytest.mark.anyio
