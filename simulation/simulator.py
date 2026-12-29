@@ -361,10 +361,12 @@ class SimulationEngine:
             if at_station and robot.battery < 100:
                 robot.status = "charging"
                 robot.battery = min(100.0, robot.battery + BATTERY_CHARGE_PER_TICK)
-                robot.path.clear()
+                if robot.mission_id is None:
+                    robot.path.clear()
                 robot.charge_destination = (robot.x, robot.y)
                 if robot.battery >= 100:
-                    robot.status = "idle"
+                    # A robot that stopped here mid-mission resumes its route.
+                    robot.status = "idle" if robot.mission_id is None else "moving"
                     robot.charge_destination = None
                 continue
 

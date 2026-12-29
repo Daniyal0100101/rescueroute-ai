@@ -277,6 +277,20 @@ def test_full_battery_robot_at_station_becomes_idle(engine):
     assert robot.battery == 100.0
 
 
+def test_robot_charging_mid_mission_resumes_and_completes(engine):
+    """A mission route crossing a charging station must not lose the mission."""
+    engine.charging_stations = [ChargingStation(5, 5)]
+    engine.robots = [Robot(1, 0, 5)]
+    mission = Mission(1, "high", 10, 5)
+    engine.missions = [mission]
+
+    for _ in range(30):
+        engine.tick()
+
+    assert mission.status == "completed"
+    assert engine.robots[0].mission_id is None
+
+
 def test_robot_not_at_station_does_not_charge(engine):
     station = ChargingStation(5, 5)
     robot = Robot(1, 0, 0)  # at (0,0), not at (5,5)
