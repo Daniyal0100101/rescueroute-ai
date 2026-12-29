@@ -8,6 +8,8 @@ services:
       - ./backend:/app
     ports:
       - "8000:8000"
+    environment:
+      - SIMULATOR_BASE_URL=http://simulation:8001
 
   frontend:
     build: ./frontend
@@ -18,7 +20,7 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - NEXT_PUBLIC_API_BASE_URL=http://localhost
+      - NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
 
   simulation:
     build: ./simulation
