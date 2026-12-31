@@ -195,15 +195,16 @@ async def _poll_simulation_forever() -> None:
             try:
                 converted = _convert_simulation_state(payload, step + 1)
                 metrics = payload.get("metrics") or {}
+                # Convert before taking the lock: a payload that fails halfway
+                # through would otherwise publish new robots beside a stale
+                # distance metric, under a step number it never finishes.
+                avg_completion_time = float(metrics.get("avg_completion_time", 0.0))
+                total_distance = float(metrics.get("total_distance_traveled", 0.0))
                 async with state_lock:
                     global current_state
                     current_state = converted
-                    latest_simulator_metrics["avg_completion_time"] = float(
-                        metrics.get("avg_completion_time", 0.0)
-                    )
-                    latest_simulator_metrics["total_distance_traveled"] = float(
-                        metrics.get("total_distance_traveled", 0.0)
-                    )
+                    latest_simulator_metrics["avg_completion_time"] = avg_completion_time
+                    latest_simulator_metrics["total_distance_traveled"] = total_distance
                 step += 1
             except Exception:
                 # One bad payload must not end the poller and freeze every dashboard.

@@ -106,6 +106,58 @@ def test_robot_without_range_for_trip_and_charger_not_assigned(engine):
     assert robot.status == "idle"
 
 
+def test_trip_of_exactly_full_range_is_assigned(engine):
+    """50 moves on a full battery: the robot reaches the station as it empties, and
+    charging runs before the death check, so this trip is survivable."""
+    engine.charging_stations = [ChargingStation(0, 0)]
+    robot = Robot(1, 0, 0)
+    mission = Mission(1, "high", 25, 0)  # 25 out, 25 back
+    engine.robots = [robot]
+    engine.missions = [mission]
+
+    engine._assign_pending_missions()
+
+    assert mission.assigned_robot == robot.id
+
+
+def test_return_station_chosen_by_route_not_straight_line(engine):
+    """The closest station in a straight line can be walled off; the planner must
+    not reject the mission because of a station it cannot actually reach."""
+    walled = ChargingStation(20, 10)
+    engine.charging_stations = [walled, ChargingStation(20, 0)]
+    engine.obstacles = []
+    engine.blocked = {
+        (walled.x + dx, walled.y + dy)
+        for dx in (-1, 0, 1)
+        for dy in (-1, 0, 1)
+        if (dx, dy) != (0, 0)
+    }
+    robot = Robot(1, 20, 0)
+    mission = Mission(1, "high", 20, 8)
+    engine.robots = [robot]
+    engine.missions = [mission]
+
+    engine._assign_pending_missions()
+
+    assert mission.assigned_robot == robot.id
+
+
+def test_robot_is_staged_when_no_mission_is_in_range(engine):
+    """Without staging the fleet sits idle at full battery for the rest of the run,
+    because the same plan is rejected on every tick."""
+    engine.charging_stations = [ChargingStation(25, 0)]
+    robot = Robot(1, 0, 0)
+    mission = Mission(1, "high", 40, 0)  # 40 out, 15 back: over range from (0,0)
+    engine.robots = [robot]
+    engine.missions = [mission]
+
+    engine._assign_pending_missions()
+
+    assert mission.status == "pending"
+    assert robot.status == "moving"
+    assert robot.charge_destination == (25, 0)
+
+
 def test_next_nearest_robot_used_when_nearest_lacks_range(engine):
     near = Robot(1, 10, 0)
     near.battery = 60.0  # 30 moves
