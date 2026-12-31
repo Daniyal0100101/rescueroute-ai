@@ -370,13 +370,22 @@ class SimulationEngine:
         drive once obstacles are in the way."""
         if not self.charging_stations:
             return 0
-        best: Optional[int] = None
-        for station in self._stations_by_distance(*target):
-            if best is not None and abs(station[0] - target[0]) + abs(station[1] - target[1]) >= best:
+        route = self._route_to_nearest_station(target)
+        return None if route is None else len(route[1]) - 1
+
+    def _route_to_nearest_station(
+        self, start: tuple[int, int]
+    ) -> Optional[tuple[tuple[int, int], list[tuple[int, int]]]]:
+        """The station reachable from start by the shortest route, with that route,
+        or None when no station can be reached. Mission planning and charging both
+        use this, so a robot is never sent on a trip whose return leg it won't take."""
+        best: Optional[tuple[tuple[int, int], list[tuple[int, int]]]] = None
+        for station in self._stations_by_distance(*start):
+            if best is not None and abs(station[0] - start[0]) + abs(station[1] - start[1]) >= len(best[1]) - 1:
                 break  # every remaining station is at least this far in a straight line
-            route = astar(target, station, self.blocked)
-            if route and (best is None or len(route) - 1 < best):
-                best = len(route) - 1
+            route = astar(start, station, self.blocked)
+            if route and (best is None or len(route) < len(best[1])):
+                best = (station, route)
         return best
 
     def _stations_by_distance(self, x: int, y: int) -> list[tuple[int, int]]:
@@ -457,14 +466,17 @@ class SimulationEngine:
                 if robot.mission_id is not None:
                     continue
 
-                nearest_station = self._nearest_station(robot.x, robot.y)
-                path = astar((robot.x, robot.y), nearest_station, self.blocked)
-                if path:
+                # By route, not by straight line: the nearest station can be walled
+                # off while another is reachable, and mission planning promised the
+                # robot a return leg measured the same way.
+                route = self._route_to_nearest_station((robot.x, robot.y))
+                if route is not None:
+                    station, path = route
                     robot.path = path[1:]
-                    robot.charge_destination = nearest_station
+                    robot.charge_destination = station
                     robot.status = "moving"
                 else:
-                    # If no route to charger exists, robot cannot continue operating.
+                    # If no route to any charger exists, robot cannot continue operating.
                     robot.status = "dead"
                     robot.path.clear()
                     logger.error(

@@ -141,6 +141,17 @@ def test_return_station_chosen_by_route_not_straight_line(engine):
 
     assert mission.assigned_robot == robot.id
 
+    # The trip was planned around (20,0), so the robot must charge there too:
+    # sending it to the walled station afterwards would kill it.
+    for _ in range(60):
+        engine.tick()
+        if mission.status == "completed" and robot.battery >= 100:
+            break
+
+    assert mission.status == "completed"
+    assert robot.status != "dead"
+    assert (robot.x, robot.y) == (20, 0)
+
 
 def test_robot_is_staged_when_no_mission_is_in_range(engine):
     """Without staging the fleet sits idle at full battery for the rest of the run,
