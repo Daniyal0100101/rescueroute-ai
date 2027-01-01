@@ -24,7 +24,7 @@ Services will be available at:
 - Backend: `http://localhost:8000`
 - Simulator: `http://localhost:8001`
 
-The frontend uses `NEXT_PUBLIC_API_BASE_URL` (set in `docker-compose.yml`) and will call `http://localhost` as the base URL. In local dev without a reverse proxy, you can override this (see Environment variables).
+The frontend uses `NEXT_PUBLIC_API_BASE_URL` (set in `docker-compose.yml`) and calls the backend at `http://localhost:8000`. Behind a reverse proxy, override this (see Environment variables).
 
 ### Alternative: Manual setup
 
@@ -51,10 +51,18 @@ npm run dev
 
 Open `http://localhost:3000`.
 
+## Tests
+Install each service's `requirements.txt` first, then:
+```bash
+cd simulation && pytest
+cd ../backend && pytest
+```
+
 ## Expected startup behavior
 - The dashboard may show loading for a few seconds while backend SSE connects.
 - Movement appears after backend receives simulator snapshots (polled every second by default).
-- If you see `Stream disconnected`, verify simulator is running on port `8001` and backend on `8000`.
+- If you see `Stream disconnected`, check that the backend is running on port `8000`
+- If the stream is connected but the map stays empty or frozen, check that the simulator is running on port `8001`
 
 ## Environment variables
 

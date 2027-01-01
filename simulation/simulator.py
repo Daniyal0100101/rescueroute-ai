@@ -26,7 +26,6 @@ GRID_SIZE = 50
 TICK_INTERVAL_SECONDS = 1.0
 BATTERY_DRAIN_PER_MOVE = 2.0
 BATTERY_CHARGE_PER_TICK = 10.0
-LOW_BATTERY_THRESHOLD = 20.0
 MIN_BATTERY_FOR_MISSION = 50.0
 PRIORITY_SCORES = {"high": 3, "medium": 2, "low": 1}
 
@@ -278,22 +277,24 @@ class SimulationEngine:
             if not idle_robots:
                 return
 
-            nearest_robot = min(
-                idle_robots,
-                key=lambda r: abs(r.x - mission.target_x) + abs(r.y - mission.target_y),
+            idle_robots.sort(
+                key=lambda r: abs(r.x - mission.target_x) + abs(r.y - mission.target_y)
             )
-            path = astar(
-                start=(nearest_robot.x, nearest_robot.y),
-                goal=(mission.target_x, mission.target_y),
-                blocked=self.blocked,
-            )
-            if not path:
-                logger.warning(
-                    "Mission %s currently unreachable at (%s,%s)",
+            nearest_robot = None
+            path: list[tuple[int, int]] = []
+            for robot in idle_robots:
+                path = self._plan_mission_path(robot, mission)
+                if path:
+                    nearest_robot = robot
+                    break
+            if nearest_robot is None:
+                logger.debug(
+                    "Mission %s at (%s,%s) has no idle robot in range",
                     mission.id,
                     mission.target_x,
                     mission.target_y,
                 )
+                self._stage_robot_near(mission, idle_robots)
                 continue
 
             nearest_robot.path = path[1:]
@@ -311,6 +312,93 @@ class SimulationEngine:
                 mission.priority,
                 nearest_robot.id,
             )
+
+    def _stage_robot_near(self, mission: Mission, idle_robots: list[Robot]) -> None:
+        """Send an idle robot to the charging station nearest the mission.
+
+        Without this a mission that no robot can reach from where it stands keeps
+        its robots idle at full battery for the rest of the run: the plan is
+        rejected every tick and nothing moves. From the station the robot has its
+        full range to spend on the mission itself.
+        """
+        if not self.charging_stations:
+            return
+
+        for station in self._stations_by_distance(mission.target_x, mission.target_y):
+            for robot in idle_robots:
+                if (robot.x, robot.y) == station or robot.charge_destination == station:
+                    return  # a robot is already there or on its way
+                path = astar((robot.x, robot.y), station, self.blocked)
+                if path and (len(path) - 1) <= robot.battery / BATTERY_DRAIN_PER_MOVE:
+                    robot.path = path[1:]
+                    robot.charge_destination = station
+                    robot.status = "moving"
+                    logger.info(
+                        "Robot %s staged at station %s for mission %s",
+                        robot.id,
+                        station,
+                        mission.id,
+                    )
+                    return
+
+    def _plan_mission_path(self, robot: Robot, mission: Mission) -> list[tuple[int, int]]:
+        """Path to the mission, or [] if the robot can't get there and on to a charger."""
+        target = (mission.target_x, mission.target_y)
+        max_moves = robot.battery / BATTERY_DRAIN_PER_MOVE
+
+        # Manhattan distance is a lower bound: rule out hopeless trips without A*.
+        min_moves = abs(robot.x - target[0]) + abs(robot.y - target[1])
+        station = self._nearest_station(*target) if self.charging_stations else target
+        min_moves += abs(station[0] - target[0]) + abs(station[1] - target[1])
+        # A trip of exactly max_moves is survivable: charging runs before the
+        # death check, so the robot reaches the station as the battery hits 0.
+        if min_moves > max_moves:
+            return []
+
+        path = astar((robot.x, robot.y), target, self.blocked)
+        if not path:
+            return []
+        return_moves = self._shortest_return_moves(target)
+        if return_moves is None:
+            return []
+        moves = (len(path) - 1) + return_moves
+        return path if moves <= max_moves else []
+
+    def _shortest_return_moves(self, target: tuple[int, int]) -> Optional[int]:
+        """Moves from the target to the closest reachable station by route, not by
+        Manhattan distance: the nearest station in a straight line can be the longer
+        drive once obstacles are in the way."""
+        if not self.charging_stations:
+            return 0
+        route = self._route_to_nearest_station(target)
+        return None if route is None else len(route[1]) - 1
+
+    def _route_to_nearest_station(
+        self, start: tuple[int, int]
+    ) -> Optional[tuple[tuple[int, int], list[tuple[int, int]]]]:
+        """The station reachable from start by the shortest route, with that route,
+        or None when no station can be reached. Mission planning and charging both
+        use this, so a robot is never sent on a trip whose return leg it won't take."""
+        best: Optional[tuple[tuple[int, int], list[tuple[int, int]]]] = None
+        for station in self._stations_by_distance(*start):
+            if best is not None and abs(station[0] - start[0]) + abs(station[1] - start[1]) >= len(best[1]) - 1:
+                break  # every remaining station is at least this far in a straight line
+            route = astar(start, station, self.blocked)
+            if route and (best is None or len(route) < len(best[1])):
+                best = (station, route)
+        return best
+
+    def _stations_by_distance(self, x: int, y: int) -> list[tuple[int, int]]:
+        return sorted(
+            ((s.x, s.y) for s in self.charging_stations),
+            key=lambda p: abs(p[0] - x) + abs(p[1] - y),
+        )
+
+    def _nearest_station(self, x: int, y: int) -> tuple[int, int]:
+        return min(
+            ((s.x, s.y) for s in self.charging_stations),
+            key=lambda p: abs(p[0] - x) + abs(p[1] - y),
+        )
 
     def _move_robots_one_step(self) -> None:
         for robot in self.robots:
@@ -361,29 +449,34 @@ class SimulationEngine:
             if at_station and robot.battery < 100:
                 robot.status = "charging"
                 robot.battery = min(100.0, robot.battery + BATTERY_CHARGE_PER_TICK)
-                robot.path.clear()
+                if robot.mission_id is None:
+                    robot.path.clear()
                 robot.charge_destination = (robot.x, robot.y)
                 if robot.battery >= 100:
-                    robot.status = "idle"
+                    # A robot that stopped here mid-mission resumes its route.
+                    robot.status = "idle" if robot.mission_id is None else "moving"
                     robot.charge_destination = None
                 continue
 
-            if robot.battery < LOW_BATTERY_THRESHOLD and not at_station:
+            # Any idle robot tops up, so a partly drained one is not left waiting
+            # for a mission it no longer has the battery to take.
+            if robot.battery < 100 and stations and not at_station:
                 if robot.status != "idle":
                     continue
                 if robot.mission_id is not None:
                     continue
 
-                nearest_station = min(
-                    stations, key=lambda p: abs(p[0] - robot.x) + abs(p[1] - robot.y)
-                )
-                path = astar((robot.x, robot.y), nearest_station, self.blocked)
-                if path:
+                # By route, not by straight line: the nearest station can be walled
+                # off while another is reachable, and mission planning promised the
+                # robot a return leg measured the same way.
+                route = self._route_to_nearest_station((robot.x, robot.y))
+                if route is not None:
+                    station, path = route
                     robot.path = path[1:]
-                    robot.charge_destination = nearest_station
+                    robot.charge_destination = station
                     robot.status = "moving"
                 else:
-                    # If no route to charger exists, robot cannot continue operating.
+                    # If no route to any charger exists, robot cannot continue operating.
                     robot.status = "dead"
                     robot.path.clear()
                     logger.error(
